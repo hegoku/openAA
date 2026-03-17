@@ -1,0 +1,58 @@
+{
+	"type":"object",
+	"required":["language", "current_step", "whether_plan_change", "progress_summary", "replan_reason", "steps"],
+	"properties":{
+		"language": {
+			"type":"string",
+			"description":"working language of user"
+		},
+		"current_step":{
+			"type":"string",
+			"description":"The id of the active step in the `steps` array"
+		},
+		"steps":{
+			"type":"array",
+			"description":"Structured planner steps for runtime use",
+			"items":{
+				"type":"object",
+				"required":["id", "title", "objective", "done_when", "status"],
+				"properties":{
+					"id":{
+						"type":"string",
+						"description":"Step identifier matching the plan numbering"
+					},
+					"title":{
+						"type":"string",
+						"description":"Concise step title"
+					},
+					"objective":{
+						"type":"string",
+						"description":"Stable objective for the step"
+					},
+					"done_when":{
+						"type":"array",
+						"items":{"type":"string"},
+						"description":"Completion criteria for the step"
+					},
+					"status":{
+						"type":"string",
+						"enum":["todo", "in_progress", "done", "failed"],
+						"description":"Machine-readable step status"
+					}
+				}
+			}
+		},
+		"whether_plan_change":{
+			"type":"integer",
+			"description":"If your structured `steps` differ from the previous planner output, return 1, otherwise, return 0"
+		},
+		"progress_summary":{
+			"type":"string",
+			"description":"Summarize verified progress, missing information, and the current gap analysis"
+		},
+		"replan_reason":{
+			"type":"string",
+			"description":"Explain why the step structure changed or why the current approach is blocked. Return an empty string if no replan is needed"
+		}
+	}
+}

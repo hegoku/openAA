@@ -1,0 +1,18 @@
+{
+  "type": "object",
+  "properties": {
+    "selected_tools": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "server_name": {"type": "string"},
+          "tool_name": {"type": "string"},
+          "reason": {"type": "string"}
+        },
+        "required": ["server_name", "tool_name", "reason"]
+      }
+    }
+  },
+  "required": ["selected_tools"]
+}
