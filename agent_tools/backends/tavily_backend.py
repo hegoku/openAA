@@ -1,13 +1,11 @@
 import os
 from typing import Literal, Any, Union
-from dotenv import load_dotenv
 from tavily import TavilyClient
 from ..interfaces import WebBackend
 
 class TavilyBackend(WebBackend):
 	def __init__(self, api_key: str = None, search_count: int = 20, search_return_content: Union[bool, Literal["markdown", "text"]] = False):
 		if api_key is None:
-			load_dotenv()
 			api_key = os.getenv('TAVILY_API_KEY')
 		self._client = TavilyClient(api_key=api_key)
 
