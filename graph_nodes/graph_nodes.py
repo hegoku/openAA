@@ -9,7 +9,7 @@ from mcp_manager import MCPManager
 from skills import SkillManager
 from agent_tools.registry import ToolRegistry
 
-from compression import CompressionManager, CompressionConfig, LLMSummaryStrategy, FileOffloadStrategy, HybridStrategy
+from agent_compression import CompressionManager, CompressionConfig, LLMSummaryStrategy, FileOffloadStrategy, HybridStrategy
 from agent_runtimes import RuntimeEnvironment
 
 from .mcp_node import MCPSelectorNode

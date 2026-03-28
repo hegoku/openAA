@@ -12,7 +12,7 @@ from event_stream_store import global_stream_manager
 from skills import SkillManager
 from agent_tools.registry import ToolRegistry
 from context_manager import ContextManager
-from compression import CompressionManager
+from agent_compression import CompressionManager
 
 from .utilities import load_prompt, load_json_schema, get_thread_id, get_node_logger, global_feedback_manager
 

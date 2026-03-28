@@ -13,7 +13,7 @@ from skills import SkillManager
 from agent_tools.registry import ToolRegistry
 from agent_tools.base import ToolResult
 from context_manager import ContextManager
-from compression import CompressionManager
+from agent_compression import CompressionManager
 
 from .utilities import load_prompt, get_thread_id, get_node_logger, global_feedback_manager
 
