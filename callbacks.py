@@ -28,6 +28,10 @@ class BaseNodeLogger(BaseCallbackHandler, ABC):
         pass
 
     @abstractmethod
+    def on_model_request(self, node_name: str):
+        pass
+
+    @abstractmethod
     def on_model_wrap(self, node_name: str, raw_output: str, parsed_output: Any, usage_meta: UsageMetadata = None, internal_think: str = ''):
         pass
 
@@ -64,6 +68,9 @@ class NodeLogger(BaseNodeLogger):
 
     def on_compression_end(self, thread_id: str, observation_idx: int, reduced_tokens: int, method: str):
         print(f"{Colors.GREEN}[Compression] Success! Event idx:{observation_idx}, Reduced ~{reduced_tokens} tokens using {method}.{Colors.ENDC}")
+
+    def on_model_request(self, node_name: str):
+        print(f"{Colors.YELLOW}[{node_name}] Waiting for model response...{Colors.ENDC}")
 
     def on_model_wrap(self, node_name: str, raw_output: str, parsed_output: Any, usage_meta: UsageMetadata = None, internal_think: str = ''):
         input_token = 0

@@ -15,7 +15,13 @@ from agent_tools.base import ToolResult
 from context_manager import ContextManager
 from agent_compression import CompressionManager
 
-from .utilities import load_prompt, get_thread_id, get_node_logger, global_feedback_manager
+from .utilities import (
+	extract_model_output,
+	get_node_logger,
+	get_thread_id,
+	global_feedback_manager,
+	load_prompt,
+)
 
 class ExecutorDecideNode:
 	def __init__(self, model: BaseChatModel, compressor: CompressionManager, tool_registry: ToolRegistry, skill_manager: Optional[SkillManager] = None):
@@ -41,19 +47,6 @@ class ExecutorDecideNode:
 			"replan_reason": state.get("replan_reason", ""),
 			"steps": plan_steps,
 		}, ensure_ascii=False, indent=2)
-
-	def _extract_model_output(self, response) -> tuple[str, str]:
-		model_output = ""
-		internal_think = ""
-		if isinstance(response.content, str):
-			model_output = response.content
-		elif isinstance(response.content, list):
-			for content_part in response.content:
-				if content_part["type"] == "text":
-					model_output += content_part["text"]
-				elif content_part["type"] == "thinking":
-					internal_think += content_part["thinking"]
-		return model_output, internal_think
 
 	async def __call__(self, state: AgentState, config: RunnableConfig):
 		logger = get_node_logger(config)
@@ -99,8 +92,10 @@ class ExecutorDecideNode:
 		retry = 0
 		while True:
 			try:
+				if logger:
+					logger.on_model_request("Executor")
 				response = await self.model.ainvoke(input_messages, config=config)
-				model_output, internal_think = self._extract_model_output(response)
+				model_output, internal_think = extract_model_output(response)
 				tool_calls = getattr(response, "tool_calls", []) or []
 
 				if logger:

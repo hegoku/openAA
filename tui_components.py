@@ -137,6 +137,12 @@ class TUILogger(BaseNodeLogger):
             f"🧹 Compressed history idx:{observation_idx} (saved {reduced_tokens} tokens) using {method}"
         )
 
+    def on_model_request(self, node_name: str):
+        self.app.call_from_thread(
+            self.app.add_system_log,
+            f"⏳ {node_name}: waiting for model response..."
+        )
+
     def on_model_wrap(self, node_name: str, raw_output: str, parsed_output: Any, usage_meta: UsageMetadata = None, internal_think: str = ''):
         input_token = 0
         output_token = 0

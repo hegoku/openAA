@@ -4,6 +4,7 @@ import threading
 import time
 import traceback
 from datetime import datetime
+from uuid import uuid4
 
 from dotenv import load_dotenv
 
@@ -14,11 +15,35 @@ from textual.containers import Container, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Footer, Header, Input, Label, Log, Static
 
-from agent_service.kernel import AgentKernel, KernelSettings, SessionOpenOptions
-from interaction_handlers import TUIHandler
+from agent_service import (
+    AgentKernel,
+    ClientCommandEnvelope,
+    KernelSettings,
+    ServerEventEnvelope,
+    SessionManager,
+    SessionPhase,
+)
 from tui_components import ChatMessage, ModelLog, StepIndicator, TUILogger, ToolLog
 
 load_dotenv()
+
+
+def build_command(
+    *,
+    thread_id: str,
+    command_type: str,
+    payload: dict | None = None,
+) -> ClientCommandEnvelope:
+    return ClientCommandEnvelope(
+        id=f"cmd_{uuid4().hex}",
+        type=command_type,
+        thread_id=thread_id,
+        payload=payload or {},
+    )
+
+
+def phase_from_event(event: ServerEventEnvelope) -> SessionPhase:
+    return SessionPhase.model_validate(event.payload["phase"])
 
 
 class TracebackScreen(ModalScreen):
@@ -121,7 +146,8 @@ class AgentTUI(App):
         self.pause_event = asyncio.Event()
         self.pause_event.set()
         self.kernel: AgentKernel | None = None
-        self.session = None
+        self.manager: SessionManager | None = None
+        self.subscription = None
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -157,8 +183,14 @@ class AgentTUI(App):
         message.input.value = ""
         self.add_chat_message(user_text, is_user=True)
 
-        if self.agent_running and self.session is not None:
-            await self.session.add_feedback(user_text)
+        if self.agent_running and self.manager is not None:
+            await self.manager.dispatch(
+                build_command(
+                    thread_id=self.thread_id,
+                    command_type="user.feedback",
+                    payload={"text": user_text},
+                )
+            )
             self.add_system_log("Feedback queued (will be processed at next step)...")
         else:
             await self.app_inputs.put(user_text)
@@ -202,12 +234,12 @@ class AgentTUI(App):
         if now - self.last_esc_time < 0.5:
             if self.pause_event.is_set():
                 self.pause_event.clear()
-                self.update_status("PAUSED (Double-click ESC to resume)")
-                self.add_system_log("⏸️  Agent execution paused.")
+                self.update_status("LIVE EVENTS PAUSED (Double-click ESC to resume)")
+                self.add_system_log("⏸️  Live gateway updates paused locally.")
             else:
                 self.pause_event.set()
                 self.update_status("Agent Running...")
-                self.add_system_log("▶️  Agent execution resumed.")
+                self.add_system_log("▶️  Live gateway updates resumed.")
             self.last_esc_time = 0.0
             return
 
@@ -224,22 +256,15 @@ class AgentTUI(App):
                     model_profile=self.args.model_profile,
                 )
             )
-            await self.kernel.start()
+            self.manager = SessionManager(
+                kernel=self.kernel,
+                entrypoint="tui",
+                callbacks_factory=(lambda _thread_id: [TUILogger(self)]) if self.args.verbose else None,
+            )
+            await self.manager.start()
 
             self.query_one("#init_msg").update("✅ Environment Ready.")
             self.add_system_log(f"Using Runtime: {self.kernel.runtime_name}")
-
-            self.session = await self.kernel.open_session(
-                handler=TUIHandler(self),
-                options=SessionOpenOptions(
-                    entrypoint="tui",
-                    thread_id=self.thread_id,
-                    checkpoint_id=self.args.checkpoint_id,
-                    callbacks=[TUILogger(self)] if self.args.verbose else [],
-                ),
-            )
-
-            self.add_system_log(self.session.models_banner)
 
             if self.args.list:
                 if not self.args.thread_id:
@@ -250,6 +275,21 @@ class AgentTUI(App):
                 self.update_status("Checkpoint History")
                 return
 
+            self.subscription = await self.manager.subscribe(
+                self.thread_id,
+                checkpoint_id=self.args.checkpoint_id,
+                max_queue_size=200,
+            )
+            initial_event = await self.subscription.get()
+            phase = phase_from_event(initial_event)
+
+            self.add_system_log(
+                await self.manager.models_banner(
+                    self.thread_id,
+                    checkpoint_id=self.args.checkpoint_id,
+                )
+            )
+
             if self.args.checkpoint_id:
                 self.add_system_log(
                     f"Time Traveling to checkpoint: {self.args.checkpoint_id} in thread: {self.thread_id}"
@@ -259,7 +299,7 @@ class AgentTUI(App):
             else:
                 self.add_system_log(f"Starting new session: {self.thread_id}")
 
-            await self.agent_execution_loop()
+            await self.agent_execution_loop(phase)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -267,13 +307,15 @@ class AgentTUI(App):
             self.add_system_log(f"❌ Critical Error: {exc} (Press F12 to view traceback)")
             self.update_status("Error Stopped")
         finally:
-            if self.session is not None:
-                await self.session.close()
-            if self.kernel is not None:
-                await self.kernel.close()
+            if self.subscription is not None:
+                await self.subscription.close()
+            if self.manager is not None:
+                await self.manager.close()
 
     async def render_checkpoint_history(self):
-        async for state in self.session.list_checkpoint_history():
+        if self.manager is None:
+            return
+        async for state in self.manager.list_checkpoint_history(self.thread_id):
             values = state.values or {}
             step = values.get("current_step", "N/A")
             summary = values.get("progress_summary", "")
@@ -282,15 +324,12 @@ class AgentTUI(App):
             checkpoint_id = state.config["configurable"].get("checkpoint_id")
             self.add_system_log(f"ID: {checkpoint_id} | Step: {step} | Summary: {summary}")
 
-    async def agent_execution_loop(self):
-        phase = await self.session.refresh_phase()
-
+    async def agent_execution_loop(self, phase: SessionPhase):
         while True:
             if phase.status == "resumable":
                 self.agent_running = True
                 self.update_status("Agent Running...")
-                await self._wait_if_paused()
-                phase = await self.session.resume(on_event=self._wait_if_paused)
+                phase = await self._dispatch_and_wait("session.resume")
                 continue
 
             if phase.status == "waiting_user":
@@ -308,12 +347,14 @@ class AgentTUI(App):
 
                 self.agent_running = True
                 self.update_status("Agent Running...")
-                await self._wait_if_paused()
-                phase = await self.session.answer_user(user_text, on_event=self._wait_if_paused)
+                phase = await self._dispatch_and_wait(
+                    "user.answer",
+                    payload={"text": user_text},
+                )
                 continue
 
             self.agent_running = False
-            if phase.status == "completed":
+            if phase.status in {"completed", "failed"}:
                 self.update_status("Task Complete")
                 self.add_system_log("Previous task finished/stopped. Enter a new task.")
             else:
@@ -325,8 +366,43 @@ class AgentTUI(App):
 
             self.agent_running = True
             self.update_status("Agent Running...")
-            await self._wait_if_paused()
-            phase = await self.session.submit_user_message(user_text, on_event=self._wait_if_paused)
+            phase = await self._dispatch_and_wait(
+                "user.message",
+                payload={"text": user_text},
+            )
+
+    async def _dispatch_and_wait(self, command_type: str, payload: dict | None = None) -> SessionPhase:
+        if self.manager is None or self.subscription is None:
+            raise RuntimeError("SessionManager subscription is not initialized.")
+
+        try:
+            await self.manager.dispatch(
+                build_command(
+                    thread_id=self.thread_id,
+                    command_type=command_type,
+                    payload=payload,
+                )
+            )
+            while True:
+                await self._wait_if_paused()
+                event = await self.subscription.get()
+                if event.type == "agent.message":
+                    self.add_chat_message(event.payload.get("text", ""), is_user=False)
+                    attachments = event.payload.get("attachments") or []
+                    if attachments:
+                        self.add_system_log(f"Attachments: {attachments}")
+                    continue
+                if event.type == "run.failed":
+                    error_payload = event.payload.get("error", {})
+                    self.add_system_log(f"Run failed: {error_payload.get('message', 'Unknown error')}")
+                    continue
+                if event.type == "error":
+                    self.add_system_log(f"Error: {event.payload.get('message', 'Unknown error')}")
+                    continue
+                if event.type == "session.snapshot":
+                    return phase_from_event(event)
+        finally:
+            self.agent_running = False
 
     async def _wait_if_paused(self):
         await self.pause_event.wait()

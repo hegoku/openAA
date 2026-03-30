@@ -2,13 +2,21 @@ import argparse
 import asyncio
 import signal
 from datetime import datetime
+from uuid import uuid4
 
 from dotenv import load_dotenv
 import readline  # noqa: F401
 
-from agent_service.kernel import AgentKernel, KernelSettings, SessionOpenOptions
+from agent_service import (
+    AgentKernel,
+    ClientCommandEnvelope,
+    KernelSettings,
+    ServerEventEnvelope,
+    SessionManager,
+    SessionPhase,
+)
 from callbacks import NodeLogger
-from interaction_handlers import TerminalColors, TerminalHandler
+from interaction_handlers import TerminalColors
 
 load_dotenv()
 
@@ -33,12 +41,46 @@ def prompt_non_empty(prompt_text: str) -> str:
             return value
 
 
-async def print_checkpoint_history(session) -> None:
+def build_command(
+    *,
+    thread_id: str,
+    command_type: str,
+    payload: dict | None = None,
+) -> ClientCommandEnvelope:
+    return ClientCommandEnvelope(
+        id=f"cmd_{uuid4().hex}",
+        type=command_type,
+        thread_id=thread_id,
+        payload=payload or {},
+    )
+
+
+def phase_from_event(event: ServerEventEnvelope) -> SessionPhase:
+    return SessionPhase.model_validate(event.payload["phase"])
+
+
+def print_agent_message(event: ServerEventEnvelope) -> None:
+    text = event.payload.get("text", "")
+    attachments = event.payload.get("attachments") or []
+    print(f"\n{TerminalColors.WHITE}[Agent Notify]: {text}{TerminalColors.ENDC}")
+    if attachments:
+        print(f"{TerminalColors.WHITE}[Attachments]: {attachments}{TerminalColors.ENDC}")
+
+
+def print_error_event(event: ServerEventEnvelope) -> None:
+    payload = event.payload
+    error_payload = payload.get("error") if isinstance(payload.get("error"), dict) else payload
+    message = error_payload.get("message", "Unknown error")
+    code = error_payload.get("code", "error")
+    print(f"\n{TerminalColors.RED}[{code}] {message}{TerminalColors.ENDC}")
+
+
+async def print_checkpoint_history(manager: SessionManager, thread_id: str) -> None:
     print(
         f"{TerminalColors.BLUE}>>> Checkpoint History for thread_id: "
-        f"{session.thread_id} <<<{TerminalColors.ENDC}"
+        f"{thread_id} <<<{TerminalColors.ENDC}"
     )
-    async for state in session.list_checkpoint_history():
+    async for state in manager.list_checkpoint_history(thread_id):
         values = state.values or {}
         step = values.get("current_step", "N/A")
         summary = values.get("progress_summary", "")
@@ -49,6 +91,29 @@ async def print_checkpoint_history(session) -> None:
             f"ID: {TerminalColors.GREEN}{checkpoint_id}{TerminalColors.ENDC} | "
             f"Step: {step} | Summary: {summary}"
         )
+
+
+async def wait_for_snapshot(
+    manager: SessionManager,
+    subscription,
+    command: ClientCommandEnvelope,
+    running_state: dict[str, bool],
+) -> SessionPhase:
+    running_state["active"] = True
+    try:
+        await manager.dispatch(command)
+        while True:
+            event = await subscription.get()
+            if event.type == "agent.message":
+                print_agent_message(event)
+                continue
+            if event.type in {"error", "run.failed"}:
+                print_error_event(event)
+                continue
+            if event.type == "session.snapshot":
+                return phase_from_event(event)
+    finally:
+        running_state["active"] = False
 
 
 async def main() -> None:
@@ -63,28 +128,33 @@ async def main() -> None:
             model_profile=args.model_profile,
         )
     )
-    await kernel.start()
-
-    session = await kernel.open_session(
-        handler=TerminalHandler(),
-        options=SessionOpenOptions(
-            entrypoint="main",
-            thread_id=thread_id,
-            checkpoint_id=args.checkpoint_id,
-            callbacks=[NodeLogger()] if args.verbose else [],
-        ),
+    manager = SessionManager(
+        kernel=kernel,
+        entrypoint="main",
+        callbacks_factory=(lambda _thread_id: [NodeLogger()]) if args.verbose else None,
     )
+    await manager.start()
+
+    running_state = {"active": False}
 
     try:
         print(f"Using Runtime: {kernel.runtime_name}")
-        print(session.models_banner)
 
         if args.list:
             if not args.thread_id:
                 print("Error: --thread_id is required when using --list")
                 return
-            await print_checkpoint_history(session)
+            await print_checkpoint_history(manager, thread_id)
             return
+
+        subscription = await manager.subscribe(
+            thread_id,
+            checkpoint_id=args.checkpoint_id,
+        )
+        initial_event = await subscription.get()
+        phase = phase_from_event(initial_event)
+
+        print(await manager.models_banner(thread_id, checkpoint_id=args.checkpoint_id))
 
         if args.checkpoint_id:
             print(
@@ -105,6 +175,8 @@ async def main() -> None:
         loop = asyncio.get_running_loop()
 
         def handle_interrupt(sig, frame):  # noqa: ANN001, ARG001
+            if not running_state["active"]:
+                return
             print(
                 f"\n{TerminalColors.YELLOW}[Interrupt] Agent paused. "
                 f"Enter your feedback/instruction:{TerminalColors.ENDC}"
@@ -114,7 +186,16 @@ async def main() -> None:
             except EOFError:
                 return
             if user_msg:
-                asyncio.run_coroutine_threadsafe(session.add_feedback(user_msg), loop)
+                asyncio.run_coroutine_threadsafe(
+                    manager.dispatch(
+                        build_command(
+                            thread_id=thread_id,
+                            command_type="user.feedback",
+                            payload={"text": user_msg},
+                        )
+                    ),
+                    loop,
+                )
                 print(
                     f"{TerminalColors.YELLOW}[Interrupt] Instruction recorded. "
                     f"It will be processed at the next checkpoint.{TerminalColors.ENDC}"
@@ -122,11 +203,14 @@ async def main() -> None:
 
         signal.signal(signal.SIGINT, handle_interrupt)
 
-        phase = await session.refresh_phase()
-
         while True:
             if phase.status == "resumable":
-                phase = await session.resume()
+                phase = await wait_for_snapshot(
+                    manager,
+                    subscription,
+                    build_command(thread_id=thread_id, command_type="session.resume"),
+                    running_state,
+                )
                 continue
 
             if phase.status == "waiting_user":
@@ -145,10 +229,19 @@ async def main() -> None:
                 user_value = prompt_non_empty("> ")
                 if user_value.lower() == "exit":
                     break
-                phase = await session.answer_user(user_value)
+                phase = await wait_for_snapshot(
+                    manager,
+                    subscription,
+                    build_command(
+                        thread_id=thread_id,
+                        command_type="user.answer",
+                        payload={"text": user_value},
+                    ),
+                    running_state,
+                )
                 continue
 
-            if phase.status == "completed":
+            if phase.status in {"completed", "failed"}:
                 print(f"\n{TerminalColors.BRIGHT_MAGENTA}>>> Task Complete <<<{TerminalColors.ENDC}")
                 user_query = prompt_non_empty("\nInput your question or type `exit` to exit:\n")
             else:
@@ -158,10 +251,18 @@ async def main() -> None:
             if user_query.lower() == "exit":
                 break
 
-            phase = await session.submit_user_message(user_query)
+            phase = await wait_for_snapshot(
+                manager,
+                subscription,
+                build_command(
+                    thread_id=thread_id,
+                    command_type="user.message",
+                    payload={"text": user_query},
+                ),
+                running_state,
+            )
     finally:
-        await session.close()
-        await kernel.close()
+        await manager.close()
 
 
 if __name__ == "__main__":

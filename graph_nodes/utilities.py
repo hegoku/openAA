@@ -1,6 +1,6 @@
 import json
 import asyncio
-from typing import Optional
+from typing import Any, Optional
 from collections import defaultdict
 from langchain_core.runnables import RunnableConfig
 from langchain_core.callbacks import BaseCallbackManager
@@ -59,3 +59,22 @@ def get_node_logger(config: RunnableConfig) -> Optional[BaseNodeLogger]:
 		if isinstance(cb, BaseNodeLogger):
 			return cb
 	return None
+
+
+def extract_model_output(response: Any) -> tuple[str, str]:
+	content = getattr(response, "content", "")
+	model_output = ""
+	internal_think = ""
+
+	if isinstance(content, str):
+		model_output = content
+	elif isinstance(content, list):
+		for content_part in content:
+			if not isinstance(content_part, dict):
+				continue
+			if content_part.get("type") == "text":
+				model_output += content_part.get("text", "")
+			elif content_part.get("type") == "thinking":
+				internal_think += content_part.get("thinking", "")
+
+	return model_output, internal_think

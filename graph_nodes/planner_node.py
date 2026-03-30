@@ -14,7 +14,14 @@ from agent_tools.registry import ToolRegistry
 from context_manager import ContextManager
 from agent_compression import CompressionManager
 
-from .utilities import load_prompt, load_json_schema, get_thread_id, get_node_logger, global_feedback_manager
+from .utilities import (
+	extract_model_output,
+	get_node_logger,
+	get_thread_id,
+	global_feedback_manager,
+	load_json_schema,
+	load_prompt,
+)
 
 class PlannerNode:
 	def __init__(self, model: BaseChatModel, compressor: CompressionManager, tool_registry: ToolRegistry, skill_manager: Optional[SkillManager] = None):
@@ -68,17 +75,10 @@ class PlannerNode:
 		retry = 0
 		while True:
 			try:
+				if logger:
+					logger.on_model_request("Planner")
 				response = await self.model.ainvoke(input_messages, config=config)
-				model_output = ''
-				internal_think = ''
-				if isinstance(response.content, str):
-					model_output = content
-				elif isinstance(response.content, list):
-					for content in response.content:
-						if content['type'] == 'text':
-							model_output += content['text']
-						elif content['type'] == 'thinking':
-							internal_think += content['thinking']
+				model_output, internal_think = extract_model_output(response)
 				parsed = self.parser.parse(model_output)
 
 				if parsed is None:

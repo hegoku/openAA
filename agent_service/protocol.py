@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 GatewayCommandType: TypeAlias = Literal[
     "session.create",
     "session.attach",
+    "session.resume",
     "user.message",
     "user.answer",
     "user.feedback",

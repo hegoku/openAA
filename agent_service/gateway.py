@@ -156,9 +156,11 @@ class SessionActor(GatewayEventSink):
         *,
         last_seen_seq: int | None = None,
         max_queue_size: int | None = None,
+        checkpoint_id: str | None = None,
     ) -> SessionSubscription:
         del last_seen_seq
         await self.start()
+        await self.configure(checkpoint_id=checkpoint_id)
         queue: asyncio.Queue[ServerEventEnvelope] = asyncio.Queue(
             maxsize=max_queue_size or self.subscriber_queue_size
         )
@@ -184,10 +186,33 @@ class SessionActor(GatewayEventSink):
     async def detach(self, subscriber_id: str) -> None:
         self._subscribers.pop(subscriber_id, None)
 
-    async def snapshot(self) -> SessionPhase:
+    async def configure(self, *, checkpoint_id: str | None = None) -> None:
+        if checkpoint_id is None:
+            return
+        if self._session is not None and checkpoint_id != self.checkpoint_id:
+            raise RuntimeError("checkpoint_id cannot change after the session is open.")
+        self.checkpoint_id = checkpoint_id
+
+    async def snapshot(self, *, checkpoint_id: str | None = None) -> SessionPhase:
+        await self.configure(checkpoint_id=checkpoint_id)
         session = await self._ensure_session()
         self._phase = await session.refresh_phase()
         return self._phase
+
+    async def models_banner(self, *, checkpoint_id: str | None = None) -> str:
+        await self.configure(checkpoint_id=checkpoint_id)
+        session = await self._ensure_session()
+        return session.models_banner
+
+    async def list_checkpoint_history(
+        self,
+        *,
+        checkpoint_id: str | None = None,
+    ) -> AsyncIterator[Any]:
+        await self.configure(checkpoint_id=checkpoint_id)
+        session = await self._ensure_session()
+        async for state in session.list_checkpoint_history():
+            yield state
 
     async def emit(
         self,
@@ -227,6 +252,13 @@ class SessionActor(GatewayEventSink):
         if command.type == "session.attach":
             await self._ensure_session()
             await self._emit_snapshot()
+            return
+
+        if command.type == "session.resume":
+            await self._execute_run(
+                command=command,
+                starter=lambda session: session.resume(),
+            )
             return
 
         if command.type == "ping":
@@ -432,16 +464,32 @@ class SessionManager:
         *,
         last_seen_seq: int | None = None,
         max_queue_size: int | None = None,
+        checkpoint_id: str | None = None,
     ) -> SessionSubscription:
         actor = await self._get_or_create_actor(thread_id)
         return await actor.attach(
             last_seen_seq=last_seen_seq,
             max_queue_size=max_queue_size,
+            checkpoint_id=checkpoint_id,
         )
 
-    async def snapshot(self, thread_id: str) -> SessionPhase:
+    async def snapshot(self, thread_id: str, *, checkpoint_id: str | None = None) -> SessionPhase:
         actor = await self._get_or_create_actor(thread_id)
-        return await actor.snapshot()
+        return await actor.snapshot(checkpoint_id=checkpoint_id)
+
+    async def models_banner(self, thread_id: str, *, checkpoint_id: str | None = None) -> str:
+        actor = await self._get_or_create_actor(thread_id)
+        return await actor.models_banner(checkpoint_id=checkpoint_id)
+
+    async def list_checkpoint_history(
+        self,
+        thread_id: str,
+        *,
+        checkpoint_id: str | None = None,
+    ) -> AsyncIterator[Any]:
+        actor = await self._get_or_create_actor(thread_id)
+        async for state in actor.list_checkpoint_history(checkpoint_id=checkpoint_id):
+            yield state
 
     async def _get_or_create_actor(self, thread_id: str) -> SessionActor:
         async with self._actors_lock:
