@@ -44,18 +44,20 @@ class FakeSession:
         return self._phase
 
     async def submit_user_message(self, text, on_event=None):
-        del on_event
         self.calls.append(("submit_user_message", text))
         self._phase = SessionPhase(
             thread_id=self.thread_id,
             status="resumable",
             message_latest_idx=1,
         )
+        if on_event is not None:
+            await on_event()
         return self._phase
 
     async def resume(self, on_event=None):
-        del on_event
         self.calls.append(("resume", None))
+        if on_event is not None:
+            await on_event()
         self._phase = SessionPhase(
             thread_id=self.thread_id,
             status="completed",
@@ -160,10 +162,14 @@ async def test_session_manager_fans_out_public_gateway_events_only():
     )
 
     run_started = await subscription.get()
+    progress_one = await subscription.get()
+    progress_two = await subscription.get()
     run_completed = await subscription.get()
     final_snapshot = await subscription.get()
 
     assert run_started.type == "run.started"
+    assert progress_one.type == "run.progress"
+    assert progress_two.type == "run.progress"
     assert run_completed.type == "run.completed"
     assert final_snapshot.type == "session.snapshot"
     assert final_snapshot.payload["phase"]["status"] == "completed"
@@ -171,6 +177,8 @@ async def test_session_manager_fans_out_public_gateway_events_only():
     emitted_types = {
         initial_snapshot.type,
         run_started.type,
+        progress_one.type,
+        progress_two.type,
         run_completed.type,
         final_snapshot.type,
     }
@@ -209,10 +217,12 @@ async def test_session_manager_exposes_models_banner_and_resume_command():
     )
 
     run_started = await subscription.get()
+    progress = await subscription.get()
     run_completed = await subscription.get()
     final_snapshot = await subscription.get()
 
     assert run_started.type == "run.started"
+    assert progress.type == "run.progress"
     assert run_completed.type == "run.completed"
     assert final_snapshot.payload["phase"]["status"] == "completed"
     assert kernel.sessions["thread-2"].calls == [("resume", None)]

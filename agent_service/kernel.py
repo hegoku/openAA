@@ -6,6 +6,7 @@ from typing import Any
 import aiosqlite
 
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
 from agent_runtimes import LocalRuntime
 from agent_tools.backends.local_backend import LocalFileSystemBackend
@@ -32,6 +33,15 @@ from model_providers import ModelProviderManager, ResolvedModels
 from skills import SkillManager
 
 from .session import AgentSession
+
+
+CHECKPOINT_MSGPACK_ALLOWLIST = (
+    ("schemas", "ExecutorToolCallOutput"),
+)
+
+
+def build_checkpoint_serializer() -> JsonPlusSerializer:
+    return JsonPlusSerializer(allowed_msgpack_modules=CHECKPOINT_MSGPACK_ALLOWLIST)
 
 
 @dataclass(frozen=True)
@@ -106,7 +116,7 @@ class AgentKernel:
 
         conn = await aiosqlite.connect(self.settings.db_path, timeout=30)
         await conn.execute("PRAGMA journal_mode=WAL;")
-        checkpointer = AsyncSqliteSaver(conn)
+        checkpointer = AsyncSqliteSaver(conn, serde=build_checkpoint_serializer())
 
         tool_registry = self._build_tool_registry(handler=handler)
         app = build_agent_graph(

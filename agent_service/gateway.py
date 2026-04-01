@@ -22,8 +22,10 @@ from .protocol import (
     PongPayload,
     RunCompletedPayload,
     RunFailedPayload,
+    RunProgressPayload,
     RunStartedPayload,
     ServerEventEnvelope,
+    SessionAttachPayload,
     SessionCreatePayload,
     SessionPhase,
     SessionSnapshotPayload,
@@ -243,13 +245,14 @@ class SessionActor(GatewayEventSink):
     async def _handle_command(self, command: ClientCommandEnvelope) -> None:
         if command.type == "session.create":
             payload = SessionCreatePayload.model_validate(command.payload)
-            if payload.checkpoint_id and self._session is None:
-                self.checkpoint_id = payload.checkpoint_id
+            await self.configure(checkpoint_id=payload.checkpoint_id)
             await self._ensure_session()
             await self._emit_snapshot()
             return
 
         if command.type == "session.attach":
+            payload = SessionAttachPayload.model_validate(command.payload)
+            await self.configure(checkpoint_id=payload.checkpoint_id)
             await self._ensure_session()
             await self._emit_snapshot()
             return
@@ -257,7 +260,7 @@ class SessionActor(GatewayEventSink):
         if command.type == "session.resume":
             await self._execute_run(
                 command=command,
-                starter=lambda session: session.resume(),
+                starter=lambda session, on_event=None: session.resume(on_event=on_event),
             )
             return
 
@@ -277,7 +280,10 @@ class SessionActor(GatewayEventSink):
             payload = UserMessagePayload.model_validate(command.payload)
             await self._execute_run(
                 command=command,
-                starter=lambda session: session.submit_user_message(payload.text),
+                starter=lambda session, on_event=None: session.submit_user_message(
+                    payload.text,
+                    on_event=on_event,
+                ),
             )
             return
 
@@ -285,7 +291,10 @@ class SessionActor(GatewayEventSink):
             payload = UserAnswerPayload.model_validate(command.payload)
             await self._execute_run(
                 command=command,
-                starter=lambda session: session.answer_user(payload.text),
+                starter=lambda session, on_event=None: session.answer_user(
+                    payload.text,
+                    on_event=on_event,
+                ),
             )
             return
 
@@ -302,7 +311,7 @@ class SessionActor(GatewayEventSink):
         self,
         *,
         command: ClientCommandEnvelope,
-        starter: Callable[[AgentSession], Awaitable[SessionPhase]],
+        starter: Callable[[AgentSession, Callable[[], Awaitable[None]] | None], Awaitable[SessionPhase]],
     ) -> None:
         run_id = f"run_{uuid4().hex}"
         self._run_id = run_id
@@ -316,7 +325,7 @@ class SessionActor(GatewayEventSink):
         )
 
         try:
-            phase = await self._run_until_blocked(starter)
+            phase = await self._run_until_blocked(starter, run_id=run_id)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -330,12 +339,24 @@ class SessionActor(GatewayEventSink):
 
     async def _run_until_blocked(
         self,
-        starter: Callable[[AgentSession], Awaitable[SessionPhase]],
+        starter: Callable[[AgentSession, Callable[[], Awaitable[None]] | None], Awaitable[SessionPhase]],
+        *,
+        run_id: str,
     ) -> SessionPhase:
         session = await self._ensure_session()
-        phase = await starter(session)
+
+        async def on_progress() -> None:
+            phase = await session.refresh_phase()
+            self._phase = phase
+            if phase.status != "completed":
+                await self.emit(
+                    "run.progress",
+                    RunProgressPayload(run_id=run_id, status=phase.status),
+                )
+
+        phase = await starter(session, on_event=on_progress)
         while phase.status == "resumable":
-            phase = await session.resume()
+            phase = await session.resume(on_event=on_progress)
         return phase
 
     async def _handle_failure(

@@ -4,6 +4,7 @@ from .gateway import GatewayHandler, SessionActor, SessionManager, SessionSubscr
 from .kernel import AgentKernel, KernelSettings, SessionOpenOptions
 from .protocol import ClientCommandEnvelope, ServerEventEnvelope, SessionPhase, UserPrompt
 from .session import AgentSession, derive_session_phase
+from .websocket_gateway import WebSocketGateway
 
 __all__ = [
     "AgentKernel",
@@ -18,5 +19,6 @@ __all__ = [
     "SessionPhase",
     "SessionSubscription",
     "UserPrompt",
+    "WebSocketGateway",
     "derive_session_phase",
 ]

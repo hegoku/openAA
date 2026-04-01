@@ -91,6 +91,7 @@ class SessionCreatePayload(BaseModel):
 
 class SessionAttachPayload(BaseModel):
     last_seen_seq: int | None = None
+    checkpoint_id: str | None = None
 
 
 class PingPayload(BaseModel):
